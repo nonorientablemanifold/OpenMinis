@@ -75,6 +75,14 @@ jobs:
           ls -la deps/libs/ || true
           ls -la deps/resources/ || true
 
+      - name: Prepare build-time config
+        # 仓库只提供 .example 模板，xcconfig 本体不在版本控制里，
+        # 缺了 xcodebuild 会报 Unable to open base configuration reference file
+        run: |
+          cp src/ios/Configs/ProviderCustomization.xcconfig.example \
+             src/ios/Configs/ProviderCustomization.xcconfig
+          ls -la src/ios/Configs/
+
       - name: Build app (unsigned, device arm64)
         run: |
           xcodebuild \
