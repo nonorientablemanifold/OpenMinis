@@ -1,0 +1,120 @@
+name: Build Unsigned iOS IPA
+
+# 手动触发为主；push 到 main 也会自动跑一次
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # 需要 iOS 26 SDK + Swift 6，用最新的 macOS runner（Apple Silicon）
+    # 如果 macos-26 不可用，改成 macos-15 并确保 Xcode 版本够新
+    runs-on: macos-26
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Show toolchain versions
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          swift --version
+          uname -m
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew install ninja llvm libarchive pkg-config
+          echo "LLVM_PREFIX=$(brew --prefix llvm)" >> "$GITHUB_ENV"
+
+      - name: Install Meson
+        run: pip3 install --break-system-packages meson
+
+      - name: Install Go 1.25
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
+      - name: Download Metal Toolchain
+        # FFmpeg 的 configure 探测 metal 编译器，缺了会静默丢掉 videotoolbox 滤镜
+        run: xcodebuild -downloadComponent MetalToolchain || echo "MetalToolchain 下载失败，继续（FFmpeg 会少一个滤镜）"
+
+      - name: Build LAME
+        run: ./deps/build_lame.sh
+
+      - name: Build FFmpeg (LGPL)
+        run: ./deps/build_ffmpeg.sh
+
+      - name: Build iSH kernel
+        run: ./deps/build_ish.sh
+
+      - name: Prepare Alpine rootfs
+        run: ./deps/prepare_alpine_rootfs.sh
+
+      - name: Build rclone XCFramework
+        run: ./deps/build_rclone_ios.sh
+
+      - name: Verify native dependencies
+        run: |
+          ls -la deps/frameworks/ || true
+          ls -la deps/libs/ || true
+          ls -la deps/resources/ || true
+
+      - name: Build app (unsigned, device arm64)
+        run: |
+          xcodebuild \
+            -project src/ios/Minis.xcodeproj \
+            -scheme Minis \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package into unsigned .ipa
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/Minis.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "找不到 Minis.app，实际产物："
+            find build/Build/Products -maxdepth 2 -name "*.app" -print
+            exit 1
+          fi
+          mkdir -p out/Payload
+          cp -R "$APP_PATH" out/Payload/
+          # 一并带上 share extension / widget 所在 PlugIns（已在 .app 内）
+          cd out
+          zip -qry ../Minis-unsigned.ipa Payload
+          cd ..
+          ls -lh Minis-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-unsigned-ipa
+          path: Minis-unsigned.ipa
+          retention-days: 30
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build/Build/*.xcactivitylog
+            deps/*.log
+          retention-days: 7
+          if-no-files-found: ignore
