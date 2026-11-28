@@ -33,8 +33,14 @@ jobs:
 
       - name: Install Homebrew dependencies
         run: |
-          brew install ninja llvm libarchive pkg-config
+          # lld 是必需的：iSH 编 guest VDSO 时用 -fuse-ld=lld，缺了会报
+          # "invalid linker name in argument '-fuse-ld=lld'"
+          brew install ninja llvm libarchive pkg-config lld
           echo "LLVM_PREFIX=$(brew --prefix llvm)" >> "$GITHUB_ENV"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          # runner 上 /usr/bin/pkg-config 指向 false，显式指向 Homebrew 的
+          echo "PKG_CONFIG=$(brew --prefix)/bin/pkg-config" >> "$GITHUB_ENV"
 
       - name: Install Meson
         run: pip3 install --break-system-packages meson
